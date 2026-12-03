@@ -250,7 +250,7 @@ static std::string phys_name(size_t phys)
 		return "unmapped";
 	if (phys == NOT_RAM)
 		return "-";
-	char buf[16];
+	char buf[24];	// "$" and a 64-bit size_t's 16 digits
 	snprintf(buf, sizeof buf, "$%05zX", phys);
 	return buf;
 }
