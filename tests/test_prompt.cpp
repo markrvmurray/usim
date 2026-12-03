@@ -5,8 +5,10 @@
 //	console on its pty meanwhile silent; stop, step, breakpoints,
 //	registers and memory; Ctrl-C; the machine's own commands beside
 //	the prompt's; the end of input; an invalid instruction; the option
-//	it cannot go without; and a debugger, taking the CPU from the
-//	prompt and giving it back.
+//	it cannot go without; a debugger, taking the CPU from the prompt
+//	and giving it back; and the video device, which a VIDEO=0 build
+//	leaves out, saying so in its usage and refusing the options that
+//	need it, with nothing at the device's addresses.
 //
 //	vim: ts=8 sw=8 noet:
 //
@@ -33,6 +35,11 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+// what the Makefile built usim09pt with
+#ifndef PICOTHING_VIDEO
+#define PICOTHING_VIDEO 1
+#endif
 
 static int failures = 0;
 
@@ -517,6 +524,40 @@ int main()
 		int rc = e.finish();
 		expect("quit", rc == 0, std::to_string(rc) + "\n" + errors());
 	}
+
+	{
+		// the build says in its usage whether it has the video device
+		Emulator e({});
+		int rc = e.finish();
+		const std::string err = errors();
+		const bool without = has(err, "built without the video device");
+		expect("the usage says how it was built", rc == 1 && has(err, "usage:") &&
+			without == !PICOTHING_VIDEO && has(err, "--video[=SCALE]") == !without,
+			std::to_string(rc) + "\n" + err);
+	}
+#if !PICOTHING_VIDEO
+	for (const char* opt : { "--video", "--video=2", "--screenshot=x.png",
+				 "--video-input=dir\\r", "--video-input-first=1",
+				 "--video-input-step=1" }) {
+		Emulator e({ opt, hello });
+		int rc = e.finish();
+		std::string name(opt);
+		name = name.substr(0, name.find('='));
+		expect((name + " is refused").c_str(), rc == 1 &&
+			has(errors(), name + " needs the video device"),
+			std::to_string(rc) + "\n" + errors());
+	}
+	{
+		// a board without the video Pico: nothing answers there
+		Emulator e({ "--console-pty=" + con, "--prompt", hello });
+		out = e.upto("usim09pt> ");
+		out = e.cmd("mem FF10 8");
+		expect("no video device at $FF10",
+			has(out, "FF10: FF FF FF FF FF FF FF FF"), out + errors());
+		e.send("quit");
+		e.finish();
+	}
+#endif
 
 	std::string cleanup = std::string("rm -rf ") + dir;
 	(void)!system(cleanup.c_str());

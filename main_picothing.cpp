@@ -18,7 +18,9 @@
 //	                already covers what that slot would have meant.
 //	  $FF00-$FFBF   I/O space: IDE at $FF00-$FF09, the video Pico at
 //	                $FF10-$FF17 and the DS12885 RTC at $FF32-$FF33;
-//	                the rest is unmapped and reads return $FF.
+//	                the rest is unmapped and reads return $FF. Built
+//	                with VIDEO=0 there is no video Pico, as on a board
+//	                without one, and $FF10-$FF17 is unmapped too.
 //	  $FFC0-$FFFF   Pi Pico supervisory region — everything from the
 //	                DAT task register through ACIAs, tick timer,
 //	                SystemWatchpoint, TraceCtl, FRAM (SHARED) and the
@@ -126,8 +128,15 @@
 #include "picotask.h"
 #include "picotick.h"
 #include "picoide.h"
+// PICOTHING_VIDEO=0 (make VIDEO=0) leaves the video device out, and
+// with it SDL2, zlib and the pico-thing-video sources it is built from.
+#ifndef PICOTHING_VIDEO
+#define PICOTHING_VIDEO 1
+#endif
+#if PICOTHING_VIDEO
 #include "picovideo.h"
 #include "picovideo_display.h"
+#endif
 #include "picofram.h"
 #include "picortc.h"
 #include "tracectl.h"
@@ -268,7 +277,10 @@ static void usage(const char* prog)
 		"                      so an image that never runs LDMD itself can\n"
 		"                      still be observed and timed in native mode.\n"
 		"                      Requires --hd6309.\n"
-		"  --timeout=N         cap at N instructions (rc 124 on hit)\n"
+		"  --timeout=N         cap at N instructions (rc 124 on hit)\n",
+		prog);
+#if PICOTHING_VIDEO
+	fprintf(stderr,
 		"  --video[=SCALE]     open the pico-thing-video window (SDL, the\n"
 		"                      firmware's own renderer; SCALE is an integer\n"
 		"                      window zoom, default 1). Default off: scripted\n"
@@ -282,7 +294,13 @@ static void usage(const char* prog)
 		"  --video-input-first=N  cycles before the first injected byte\n"
 		"                      (default 30000000)\n"
 		"  --video-input-step=N   cycles between injected bytes\n"
-		"                      (default 200000)\n"
+		"                      (default 200000)\n");
+#else
+	fprintf(stderr,
+		"  (built without the video device, make VIDEO=0: --video,\n"
+		"                      --screenshot and --video-input* are refused)\n");
+#endif
+	fprintf(stderr,
 		"  --cycles            print total cycles to stderr on exit\n"
 		"  --trace             per-instruction CPU trace\n"
 		"  --trace-from=N      enable trace at instruction N (windowed)\n"
@@ -390,8 +408,7 @@ static void usage(const char* prog)
 		"                      \"monitor help\" lists the DAT commands\n"
 		"  --gdb-port-file=FILE  write the --gdb port to FILE (implies --gdb=0)\n"
 		"\n"
-		"Firmware may be Intel HEX (.hex) or Motorola S-record (.s19/.srec).\n",
-		prog);
+		"Firmware may be Intel HEX (.hex) or Motorola S-record (.s19/.srec).\n");
 }
 
 int main(int argc, char* argv[])
@@ -411,6 +428,7 @@ int main(int argc, char* argv[])
 	const char*		video_input = nullptr;
 	uint64_t		video_input_first = 30000000;
 	uint64_t		video_input_step = 200000;
+	const char*		video_opt = nullptr;	// the first video option given
 	bool			report_cycles = false;
 	bool			trace = false;
 	unsigned long		trace_from = 0;		// 0 = unset
@@ -459,18 +477,24 @@ int main(int argc, char* argv[])
 		if (strncmp(argv[i], "--timeout=", 10) == 0) {
 			timeout = strtoul(argv[i] + 10, nullptr, 10);
 		} else if (strcmp(argv[i], "--video") == 0) {
+			if (!video_opt) video_opt = "--video";
 			video_window = true;
 		} else if (strncmp(argv[i], "--video=", 8) == 0) {
+			if (!video_opt) video_opt = "--video";
 			video_window = true;
 			video_scale = (int)strtoul(argv[i] + 8, nullptr, 10);
 			if (video_scale < 1) video_scale = 1;
 		} else if (strncmp(argv[i], "--screenshot=", 13) == 0) {
+			if (!video_opt) video_opt = "--screenshot";
 			video_shot = argv[i] + 13;
 		} else if (strncmp(argv[i], "--video-input=", 14) == 0) {
+			if (!video_opt) video_opt = "--video-input";
 			video_input = argv[i] + 14;
 		} else if (strncmp(argv[i], "--video-input-first=", 20) == 0) {
+			if (!video_opt) video_opt = "--video-input-first";
 			video_input_first = strtoull(argv[i] + 20, nullptr, 10);
 		} else if (strncmp(argv[i], "--video-input-step=", 19) == 0) {
+			if (!video_opt) video_opt = "--video-input-step";
 			video_input_step = strtoull(argv[i] + 19, nullptr, 10);
 		} else if (strcmp(argv[i], "--cycles") == 0) {
 			report_cycles = true;
@@ -641,6 +665,20 @@ int main(int argc, char* argv[])
 		return EXIT_FAILURE;
 	}
 
+#if !PICOTHING_VIDEO
+	// Accepting these and doing nothing would let a run that depends
+	// on the screen pass for the wrong reason.
+	if (video_opt) {
+		fprintf(stderr, "%s: %s needs the video device, and this usim09pt "
+			"was built without it (make VIDEO=0)\n", argv[0], video_opt);
+		return EXIT_FAILURE;
+	}
+	(void)video_window; (void)video_scale; (void)video_shot;
+	(void)video_input; (void)video_input_first; (void)video_input_step;
+#else
+	(void)video_opt;
+#endif
+
 	// A scripted console and a PTY console both want the console ACIA.
 	// The options that read UniFLEX's structures imply it is the guest,
 	// and contradict a guest said to be something else.
@@ -774,9 +812,11 @@ int main(int argc, char* argv[])
 			  return rtc_start + (int64_t)cpu.get_total_cycles();
 		  }, nullptr)
 		: std::make_shared<PicoRTC>(PicoRTC::host_local_us, rtc_path);
+#if PICOTHING_VIDEO
 	auto video      = std::make_shared<PicoVideo>(cpu, video_window, video_scale, video_shot);
 	if (video_input != nullptr)
 		video->set_input(video_input, video_input_first, video_input_step);
+#endif
 	auto tracectl   = std::make_shared<TraceCtl>(cpu, &brk_enabled);
 	auto watch      = std::make_shared<SystemWatchpoint>(cpu);
 	auto watch_ctrl = std::make_shared<SystemWatchpointCtrl>(*watch);
@@ -800,7 +840,9 @@ int main(int argc, char* argv[])
 	cpu.attach(watch);				// ActiveDevice: reset disarms
 	cpu.attach(datram_tk);				// ActiveDevice: advances DATRAM NMI pulse
 	cpu.attach_range(ide,        0xFF00, 0x000A);	// $FF00-$FF09
+#if PICOTHING_VIDEO
 	cpu.attach_range(video,      0xFF10, 0x0008);	// $FF10-$FF17 (video Pico)
+#endif
 	cpu.attach_range(rtc,        0xFF32, 0x0002);	// $FF32-$FF33 (DS12885)
 	cpu.attach_range(taskreg,    0xFFC0, 0x0001);	// $FFC0
 	cpu.attach_range(console,    0xFFC4, 0x0002);	// $FFC4-$FFC5
@@ -823,7 +865,11 @@ int main(int argc, char* argv[])
 	// the CPU's c_irq is false, and !c_irq triggers do_irq.
 	cpu.IRQ.bind([&]() {
 		return (bool)console->IRQ && (bool)aux_acia->IRQ &&
-		    (bool)tick->IRQ && picovideo_irq_released();
+		    (bool)tick->IRQ
+#if PICOTHING_VIDEO
+		    && picovideo_irq_released()
+#endif
+		    ;
 	});
 	// NMI is wired-OR (active-low) between the SystemWatchpoint and
 	// DATRAM's "page-unavailable" trap. Each OutputPin reads false
@@ -1441,8 +1487,10 @@ int main(int argc, char* argv[])
 		prompt = std::make_unique<Prompt>(cpu, commands);
 		prompt->name = "usim09pt";
 		prompt->read_memory = view_read;
+#if PICOTHING_VIDEO
 		if (video_window)
 			prompt->idle = [&]() { (void)picovideo_display_service(video_scale); };
+#endif
 		prompt->attach = [&](int port) {
 			return attach_debugger(port < 0 ? GdbStub::DEFAULT_PORT : port, nullptr);
 		};

@@ -32,3 +32,4 @@ tests/test6809.bin
 **/*.dSYM
 picothing.fram
 picothing.rtc
+.video-config

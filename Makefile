@@ -24,8 +24,18 @@ LIB_SRCS	= usim.cpp memory.cpp \
 		  system_watchpoint.cpp gdbstub.cpp monitor.cpp prompt.cpp
 
 OBJS		= $(LIB_SRCS:.cpp=.o)
+# VIDEO=0 builds usim09pt with no video device: no SDL2, no zlib and no
+# pico-thing-video tree, for hosts that only want the serial console.
+VIDEO		?= 1
+
+ifeq ($(VIDEO),0)
+VIDEO_TESTS	=
+else
+VIDEO_TESTS	= tests/test_picovideo tests/test_picovideo_keys
+endif
+
 BIN		= usim09 usim09batch usim09pt tests/test6809 tests/test6309 \
-		  tests/test_cycles6309 tests/test_picovideo tests/test_picovideo_keys tests/cycletest09
+		  tests/test_cycles6309 $(VIDEO_TESTS) tests/cycletest09
 
 LIB		= libusim.a
 
@@ -35,9 +45,15 @@ LIB		= libusim.a
 # -isystem keeps its headers outside -Werror's blast radius. None of this
 # touches libusim or the other binaries.
 PICOVIDEO	?= $(HOME)/GitHub/PICO/pico-thing-video
+ifeq ($(VIDEO),0)
+SDL_CFLAGS	=
+SDL_LIBS	=
+PV_OBJS		=
+else
 SDL_CFLAGS	:= $(shell pkg-config --cflags sdl2 | sed 's/-I/-isystem /g')
 SDL_LIBS	:= $(shell pkg-config --libs sdl2) -lz
 PV_OBJS		= picovideo.o picovideo_display.o pv_render.o pv_link.o pv_registers.o pv_console.o pv_winstore.o pv_gfxshadow.o pv_gfxbufs.o pv_cmdtrace.o pv_filllog.o
+endif
 
 all: $(BIN)
 
@@ -91,8 +107,25 @@ tests/cycletest09.bin: tests/cycletest09.asm
 usim09batch: $(LIB) main09batch.o batchterm.o
 	$(CXX) $(CCFLAGS) $(LDFLAGS) main09batch.o batchterm.o -L. -lusim -o $(@)
 
-usim09pt: $(LIB) main_picothing.o term.o ptyserial.o $(PV_OBJS)
+usim09pt: $(LIB) main_picothing.o term.o ptyserial.o $(PV_OBJS) .video-config
 	$(CXX) $(CCFLAGS) $(LDFLAGS) main_picothing.o term.o ptyserial.o $(PV_OBJS) $(SDL_LIBS) -L. -lusim -o $(@)
+
+# main_picothing.o, test_prompt and the link follow VIDEO. .video-config
+# records the value of the last build; when VIDEO changes, what was built
+# with the old value is removed rather than left to timestamps, which
+# make reads to the second, so a switch made within a second of the last
+# build would otherwise keep the old objects. An unchanged VIDEO rebuilds
+# nothing.
+VIDEO_BUILT	= main_picothing.o usim09pt tests/test_prompt
+.video-config: FORCE
+	@echo 'VIDEO=$(VIDEO)' | cmp -s - $(@) || \
+		{ $(RM) $(VIDEO_BUILT); echo 'VIDEO=$(VIDEO)' > $(@); }
+
+.PHONY: FORCE
+FORCE:
+
+main_picothing.o: main_picothing.cpp .video-config
+	$(CXX) $(CPPFLAGS) $(CCFLAGS) -DPICOTHING_VIDEO=$(if $(filter 0,$(VIDEO)),0,1) -c main_picothing.cpp
 
 # Firmware renderer, compiled from the pico-thing-video tree (VIDEO_DEMO
 # gates the built-in test pattern the simulator shows at reset).
@@ -155,8 +188,8 @@ picovideo_display.o: picovideo_display.cpp
 .PHONY: test
 test: tests/test6809 tests/test6809.bin tests/test6309 tests/test6309.bin \
       tests/test_mmu_tick tests/test_system_watchpoint tests/test_picoide \
-      tests/test_picortc tests/test_cycles6309 tests/test_picovideo \
-      tests/test_picovideo_keys tests/cycletest09 tests/cycletest09.bin tests/test_exgtfr tests/test_neg \
+      tests/test_picortc tests/test_cycles6309 $(VIDEO_TESTS) \
+      tests/cycletest09 tests/cycletest09.bin tests/test_exgtfr tests/test_neg \
       tests/test_prefix tests/test_monitor tests/test_gdbstub tests/test_peek tests/test_traps tests/test_ptylink tests/test_prompt usim09pt
 	./tests/test6809
 	./tests/cycletest09
@@ -174,8 +207,13 @@ test: tests/test6809 tests/test6809.bin tests/test6309 tests/test6309.bin \
 	./tests/test_system_watchpoint
 	./tests/test_picoide
 	./tests/test_picortc
+ifeq ($(VIDEO),0)
+	@echo "test_picovideo: SKIPPED (VIDEO=0, no video device)"
+	@echo "test_picovideo_keys: SKIPPED (VIDEO=0, no video device)"
+else
 	./tests/test_picovideo
 	./tests/test_picovideo_keys
+endif
 	./tests/test_cycles6309
 	@$(MAKE) --no-print-directory cycles
 	@$(MAKE) --no-print-directory cycles6309
@@ -211,8 +249,8 @@ tests/test_peek: tests/test_peek.cpp $(LIB)
 	$(CXX) $(CPPFLAGS) $(CCFLAGS) $(LDFLAGS) tests/test_peek.cpp -L. -lusim -o $(@)
 
 # runs ./usim09pt itself on small programs
-tests/test_prompt: tests/test_prompt.cpp
-	$(CXX) $(CCFLAGS) $(LDFLAGS) tests/test_prompt.cpp -o $(@)
+tests/test_prompt: tests/test_prompt.cpp .video-config
+	$(CXX) $(CCFLAGS) $(LDFLAGS) -DPICOTHING_VIDEO=$(if $(filter 0,$(VIDEO)),0,1) tests/test_prompt.cpp -o $(@)
 
 tests/test_ptylink: tests/test_ptylink.cpp ptyserial.o $(LIB)
 	$(CXX) -I. $(CCFLAGS) $(LDFLAGS) tests/test_ptylink.cpp ptyserial.o -L. -lusim -o $(@)
@@ -328,7 +366,7 @@ cycles6309: tests/test6309 tests/test6309.bin
 
 .PHONY: clean
 clean:
-	$(RM) $(BIN) $(LIB) *.o *.d tests/test_mmu_tick tests/*.o tests/*.d tests/test6809.bin tests/test_system_watchpoint tests/test_picoide tests/test_picortc tests/test_exgtfr tests/test_neg tests/test_prefix tests/test_monitor tests/test_gdbstub tests/test_peek tests/test_traps tests/test_ptylink tests/test_prompt tests/test_cycles6309 tests/test_picovideo tests/test_picovideo_keys tests/cycletest09.bin
+	$(RM) $(BIN) $(LIB) .video-config tests/test_picovideo tests/test_picovideo_keys *.o *.d tests/test_mmu_tick tests/*.o tests/*.d tests/test6809.bin tests/test_system_watchpoint tests/test_picoide tests/test_picortc tests/test_exgtfr tests/test_neg tests/test_prefix tests/test_monitor tests/test_gdbstub tests/test_peek tests/test_traps tests/test_ptylink tests/test_prompt tests/test_cycles6309 tests/test_picovideo tests/test_picovideo_keys tests/cycletest09.bin
 
 # Compiler-generated header dependencies (see CPPFLAGS -MMD -MP). Pulling
 # these in means editing any header recompiles exactly the objects that

@@ -27,6 +27,13 @@ As well as a C++20 compiler, `usim09pt` needs:
 
 `usim09` and `usim09batch` need neither.
 
+`make VIDEO=0` builds `usim09pt` without the video device, and so
+without SDL2, zlib or the `pico-thing-video` tree: the machine is then a
+Pico-Thing with no video board, with nothing at `$FF10-$FF17`. It
+refuses `--video`, `--screenshot` and the `--video-input` options, says
+how it was built in its usage text, and `make test VIDEO=0` skips the
+two video tests. Changing `VIDEO` rebuilds what depends on it.
+
 ## Memory map
 
 `$0000` is at the top of memory and `$FFFF` at the bottom.
